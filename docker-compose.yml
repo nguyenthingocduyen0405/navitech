@@ -56,9 +56,9 @@ x-news-env: &news-env
   NEWS_DATABASE_URL: ${NEWS_DATABASE_URL:-}
   # 뉴스 조회 기본 · 최대 기간(일)
   NEWS_LOOKBACK_DAYS: ${NEWS_LOOKBACK_DAYS:-120}
-  # 의미 검색 임베딩 모델: 아래 ollama 서비스의 embeddinggemma (Ollama Cloud는 임베딩을 주지 않음).
+  # 의미 검색 임베딩 모델: 아래 ollama 서비스의 embeddinggemma 양자화본 (Ollama Cloud는 임베딩을 주지 않음).
   # none이면 키워드 검색만 한다. 모델이 응답하지 않으면 검색이 알아서 키워드로 돌아간다
-  NEWS_EMBED_MODEL: ${NEWS_EMBED_MODEL:-embeddinggemma}
+  NEWS_EMBED_MODEL: ${NEWS_EMBED_MODEL:-embeddinggemma:300m-qat-q8_0}
   NEWS_EMBED_URL: ${NEWS_EMBED_URL:-http://ollama:11434}
   # 관심 목록 브리핑(manage_news_watchlist): 일간 브리핑을 만드는 시각(KST), 주간 브리핑 요일(0 = 월), 확인 간격(초)
   NEWS_BRIEFING_HOUR: ${NEWS_BRIEFING_HOUR:-7}
@@ -204,12 +204,13 @@ services:
         condition: service_started
 
   ollama:
-    # 뉴스 의미 검색용 임베딩 모델 embeddinggemma(약 620MB)를 CPU로 서비스한다. 내부 네트워크만 (포트 공개 없음).
-    # 처음 뜰 때 모델을 받아 ollama-models 볼륨에 둔다. 모델은 계속 메모리에 둔다 (요청마다 다시 읽으면 5초 제한을 넘김)
+    # 뉴스 의미 검색용 임베딩 모델 embeddinggemma(8비트 양자화본: 원본과 유사도 차이 0.03 이내, CPU에서 1.4배 빠름, 메모리 약 650MB)를
+    # CPU로 서비스한다. 내부 네트워크만 (포트 공개 없음). 처음 뜰 때 모델을 받아 ollama-models 볼륨에 두고, 계속 메모리에 둔다
+    # (요청마다 다시 읽으면 질의 임베딩 제한 8초를 넘김). 모델을 바꾸면 NEWS_EMBED_MODEL과 아래 pull을 함께 바꾼다
     image: ollama/ollama:0.13.5
     restart: unless-stopped
     mem_limit: 1200m
-    entrypoint: ["/bin/sh", "-c", "ollama serve & pid=$$!; sleep 5; ollama pull embeddinggemma; wait $$pid"]
+    entrypoint: ["/bin/sh", "-c", "ollama serve & pid=$$!; sleep 5; ollama pull embeddinggemma:300m-qat-q8_0; wait $$pid"]
     environment:
       OLLAMA_KEEP_ALIVE: "-1"
       OLLAMA_MAX_LOADED_MODELS: "1"
