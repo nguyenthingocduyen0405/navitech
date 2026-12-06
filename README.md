@@ -71,11 +71,16 @@ role별 소유로 미리 만들고, 테이블은 backend가 처음 쓸 때 만�
 |---|---|---|
 | `NEWS_DATABASE_URL` | (비움) | 비우면 `MEETINGS_DATABASE_URL`과 같은 DB를 쓴다 |
 | `NEWS_LOOKBACK_DAYS` | 120 | 뉴스 조회 기본 · 최대 기간(일) |
-| `NEWS_EMBED_MODEL` | `none` | `none`이면 키워드 검색만. `embeddinggemma`로 바꾸면 의미 검색을 함께 쓴다(하이브리드) |
-| `NEWS_EMBED_URL` | (비움) | 임베딩을 서빙하는 Ollama 주소 (예: `http://ollama:11434`) |
+| `NEWS_EMBED_MODEL` | `embeddinggemma` | 의미 검색 임베딩 모델. `none`이면 키워드 검색만 |
+| `NEWS_EMBED_URL` | `http://ollama:11434` | 임베딩을 서빙하는 Ollama 주소 (compose의 `ollama` 서비스) |
+| `NEWS_COLLECT_MINUTES` | 30 | 뉴스 주기 수집 간격(분) |
+| `NEWS_BRIEFING_HOUR` · `NEWS_BRIEFING_WEEKDAY` | 7 · 0 | 관심 목록 일간 브리핑 시각(KST) · 주간 브리핑 요일(0 = 월) |
 
-- 의미 검색은 **이 배포에 Ollama가 없어 기본으로 꺼져 있습니다**. 켜려면 Ollama를 띄우고 `ollama pull embeddinggemma` 뒤에
-  `.env`의 `NEWS_EMBED_MODEL` · `NEWS_EMBED_URL`을 채우세요. 모델에 닿지 못하면 키워드 검색으로 스스로 되돌아갑니다.
+- **주기 수집**: `news-collector-k` · `news-collector-group`이 system마다(DB role이 자기 schema만 씀) `NEWS_COLLECT_MINUTES`분마다 언론사 RSS를 돌며
+  새 기사 저장 → 최근 3일 기사 본문(한 번 400건 · 600초) → 임베딩 → 엔티티 태깅을 합니다. 요청은 이렇게 쌓인 저장소에서 찾습니다. 로그: `docker compose logs -f news-collector-group`.
+- **의미 검색**: `ollama` 서비스가 `embeddinggemma`(약 620MB, CPU)를 처음 뜰 때 받아 볼륨 `ollama-models`에 두고 계속 메모리에 올려 둡니다.
+  이미 쌓인 기사는 한 번 `docker compose exec news-collector-group python -m app.library.workflows.news.collect --schema grp_news --embed-only`
+  (K는 `news-collector-k`, `kelec_news`)로 임베딩합니다. 모델에 닿지 못하면 키워드 검색으로 스스로 되돌아갑니다.
 - pgvector 확장은 `agents` DB에 미리 만들어 둡니다 (확장 생성은 superuser만 가능). Postgres 이미지는 `pgvector/pgvector:pg17`입니다.
 
 > **이미 돌고 있던 서버라면 한 번 직접 실행해야 합니다.**
