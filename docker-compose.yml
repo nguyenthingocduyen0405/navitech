@@ -56,11 +56,14 @@ x-news-env: &news-env
   NEWS_DATABASE_URL: ${NEWS_DATABASE_URL:-}
   # 뉴스 조회 기본 · 최대 기간(일)
   NEWS_LOOKBACK_DAYS: ${NEWS_LOOKBACK_DAYS:-120}
-  # 의미 검색 임베딩 모델. none이면 키워드 검색만 한다 (기본: 이 배포에는 Ollama가 없음).
-  # 켜려면 Ollama를 띄우고 `ollama pull embeddinggemma` 뒤에 .env에
-  # NEWS_EMBED_MODEL=embeddinggemma, NEWS_EMBED_URL=http://<ollama 호스트>:11434
-  NEWS_EMBED_MODEL: ${NEWS_EMBED_MODEL:-none}
-  NEWS_EMBED_URL: ${NEWS_EMBED_URL:-}
+  # 의미 검색 임베딩 모델: 아래 ollama 서비스의 embeddinggemma 양자화본 (Ollama Cloud는 임베딩을 주지 않음).
+  # none이면 키워드 검색만 한다. 모델이 응답하지 않으면 검색이 알아서 키워드로 돌아간다
+  NEWS_EMBED_MODEL: ${NEWS_EMBED_MODEL:-embeddinggemma:300m-qat-q8_0}
+  NEWS_EMBED_URL: ${NEWS_EMBED_URL:-http://ollama:11434}
+  # 관심 목록 브리핑(manage_news_watchlist): 일간 브리핑을 만드는 시각(KST), 주간 브리핑 요일(0 = 월), 확인 간격(초)
+  NEWS_BRIEFING_HOUR: ${NEWS_BRIEFING_HOUR:-7}
+  NEWS_BRIEFING_WEEKDAY: ${NEWS_BRIEFING_WEEKDAY:-0}
+  NEWS_BRIEFING_INTERVAL: ${NEWS_BRIEFING_INTERVAL:-600}
 
 # 두 Agent System의 대화 기억 · Enterprise KG 설정 (agent-backend/backend/app/library/workflows/{memory,kg}/)
 x-memory-kg-env: &memory-kg-env
@@ -171,6 +174,52 @@ services:
       agents-k:
         condition: service_started
 
+  # 뉴스 주기 수집 (agent-backend news/collect.py): 언론사 RSS 29곳을 NEWS_COLLECT_MINUTES(30)분마다 돌며 새 기사 저장 ·
+  # 최근 3일 기사 본문 수집(한 번 400건 · 600초) · 임베딩 · 엔티티 태깅. 요청은 이렇게 쌓인 저장소에서 찾는다.
+  # system마다 자기 schema만 쓸 수 있는 DB role이라 수집기도 system마다 하나
+  news-collector-k:
+    <<: *agent-backend
+    mem_limit: 384m
+    command: ["python", "-m", "app.library.workflows.news.collect", "--schema", "kelec_news", "--watch", "${NEWS_COLLECT_MINUTES:-30}"]
+    environment:
+      <<: *news-env
+      MEETINGS_DATABASE_URL: postgresql://agents_k:${AGENTS_K_DB_PASSWORD}@postgres:5432/agents
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agents-k:
+        condition: service_started   # 첫 실행 때 기업 엔티티 · 시나리오 기사를 등록하는 쪽이 먼저
+
+  news-collector-group:
+    <<: *agent-backend
+    mem_limit: 384m
+    command: ["python", "-m", "app.library.workflows.news.collect", "--schema", "grp_news", "--watch", "${NEWS_COLLECT_MINUTES:-30}"]
+    environment:
+      <<: *news-env
+      MEETINGS_DATABASE_URL: postgresql://agents_group:${AGENTS_GROUP_DB_PASSWORD}@postgres:5432/agents
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agents-group:
+        condition: service_started
+
+  ollama:
+    # 뉴스 의미 검색용 임베딩 모델 embeddinggemma(8비트 양자화본: 원본과 유사도 차이 0.03 이내, CPU에서 1.4배 빠름, 메모리 약 650MB)를
+    # CPU로 서비스한다. 내부 네트워크만 (포트 공개 없음). 처음 뜰 때 모델을 받아 ollama-models 볼륨에 두고, 계속 메모리에 둔다
+    # (요청마다 다시 읽으면 질의 임베딩 제한 8초를 넘김). 모델을 바꾸면 NEWS_EMBED_MODEL과 아래 pull을 함께 바꾼다
+    image: ollama/ollama:0.13.5
+    restart: unless-stopped
+    mem_limit: 1200m
+    # 서버가 뜰 때까지 기다렸다가 모델을 받고, 받지 못하면 30초마다 다시 시도한다 (그동안 검색은 키워드만).
+    # docker stop의 TERM은 ollama에 넘겨 바로 끝낸다
+    entrypoint: ["/bin/sh", "-c", "ollama serve & pid=$$!; trap 'kill $$pid; wait $$pid; exit 0' TERM INT; until ollama list >/dev/null 2>&1; do sleep 1; done; until ollama pull embeddinggemma:300m-qat-q8_0; do sleep 30; done; wait $$pid"]
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - ollama-models:/root/.ollama
+
   claude-bridge:
     # 테스트용 LLM: OpenAI 호환 API → Claude 구독 (infra/claude-bridge). 유료 API 키 불필요.
     # 사용: .env에 CLAUDE_CODE_OAUTH_TOKEN(`claude setup-token`) + LLM_PROVIDER=openai, OPENAI_BASE_URL=http://claude-bridge:8080/v1
@@ -231,6 +280,9 @@ services:
       SPEECH_SERVICE_URL: http://speech-service:8000
       SPEECH_API_KEY: ${SPEECH_API_KEY}
       CHECKIN_ENABLED: ${CHECKIN_ENABLED:-1}   # 출석 확인(QR). 0이면 끔
+      # Lane (gateway/lanes.py): 동시에 실행하는 Agent 요청 수, 앞 요청(같은 대화 · 빈자리)을 기다리는 한도(초)
+      GATEWAY_MAX_RUNS: ${GATEWAY_MAX_RUNS:-4}
+      GATEWAY_LANE_WAIT_SECONDS: ${GATEWAY_LANE_WAIT_SECONDS:-600}
       BACKEND_API_KEY: ${BACKEND_API_KEY}
       OWUI_FORWARD_JWT_SECRET: ${OWUI_FORWARD_JWT_SECRET}
       PERMISSIONS_FILE: /app/config/permissions.yaml
@@ -380,4 +432,5 @@ services:
 
 volumes:
   pgdata:
+  ollama-models:
   owui-data:

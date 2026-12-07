@@ -26,6 +26,14 @@ agents-group (Group Agent System, :8001 내부)
                               Ollama Cloud LLM · fixture 데이터 (agent-backend/backend/app/systems/*/data)
 ```
 
+Gateway는 Agent 실행을 **lane**으로 줄 세웁니다 (`gateway/lanes.py`): 같은 대화의 요청은 앞 실행이 끝난 뒤에 시작하고("생각" 블록에 기다린다고 표시),
+동시에 실행하는 요청은 `GATEWAY_MAX_RUNS`(기본 4)까지, 넘는 요청은 도착 순서대로 기다립니다. 사용자가 멈춤을 눌러도 backend는 시작한 실행을 끝까지 하므로
+lane은 그 실행이 끝날 때 풀립니다. `GATEWAY_LANE_WAIT_SECONDS`(기본 600초)를 넘게 기다리면 실행하지 않고 다시 보내 달라고 답합니다.
+회의 관제의 회의록 요청은 회의마다 lane 하나를 쓰고 같은 동시 실행 한도를 나눠 씁니다 (한도를 넘겨 기다리면 오류 줄, 20초마다 `ping` 줄로 nginx 60초 끊김을 막음).
+권한 없는 위임을 끊을 때도 gateway는 backend 실행이 끝날 때까지 읽고 버린 뒤에 답하므로 lane이 먼저 풀리지 않습니다. 단 backend가 600초 동안 아무것도 보내지 않으면
+(`agents/remote.py` `BACKEND_TIMEOUT`) 연결을 끊고 lane도 풉니다. 스트림이 아닌 요청은 자리를 얻은 순간 연결이 끊겼으면 실행하지 않습니다.
+Group → K전자 A2A는 backend끼리 오가므로 lane을 거치지 않습니다.
+
 Gateway가 backend 이벤트를 OpenAI 스트림으로 바꿉니다: 호출한 Agent 자신의 답변 토큰 → 답변,
 위임 · A2A · Workflow Tool 진행 상황 → 접을 수 있는 "생각" 블록, Workflow 결과의 회의 · 기사 id → 감사 로그.
 Gateway는 사용자가 쓸 수 있는 전문 Agent 목록을 principal에 담아 보내므로, Super Agent는 권한 없는 전문 Agent(K전자 쪽 포함)는 건너뛰고
@@ -63,11 +71,16 @@ role별 소유로 미리 만들고, 테이블은 backend가 처음 쓸 때 만�
 |---|---|---|
 | `NEWS_DATABASE_URL` | (비움) | 비우면 `MEETINGS_DATABASE_URL`과 같은 DB를 쓴다 |
 | `NEWS_LOOKBACK_DAYS` | 120 | 뉴스 조회 기본 · 최대 기간(일) |
-| `NEWS_EMBED_MODEL` | `none` | `none`이면 키워드 검색만. `embeddinggemma`로 바꾸면 의미 검색을 함께 쓴다(하이브리드) |
-| `NEWS_EMBED_URL` | (비움) | 임베딩을 서빙하는 Ollama 주소 (예: `http://ollama:11434`) |
+| `NEWS_EMBED_MODEL` | `embeddinggemma:300m-qat-q8_0` | 의미 검색 임베딩 모델(embeddinggemma 8비트 양자화본). `none`이면 키워드 검색만 |
+| `NEWS_EMBED_URL` | `http://ollama:11434` | 임베딩을 서빙하는 Ollama 주소 (compose의 `ollama` 서비스) |
+| `NEWS_COLLECT_MINUTES` | 30 | 뉴스 주기 수집 간격(분) |
+| `NEWS_BRIEFING_HOUR` · `NEWS_BRIEFING_WEEKDAY` | 7 · 0 | 관심 목록 일간 브리핑 시각(KST) · 주간 브리핑 요일(0 = 월) |
 
-- 의미 검색은 **이 배포에 Ollama가 없어 기본으로 꺼져 있습니다**. 켜려면 Ollama를 띄우고 `ollama pull embeddinggemma` 뒤에
-  `.env`의 `NEWS_EMBED_MODEL` · `NEWS_EMBED_URL`을 채우세요. 모델에 닿지 못하면 키워드 검색으로 스스로 되돌아갑니다.
+- **주기 수집**: `news-collector-k` · `news-collector-group`이 system마다(DB role이 자기 schema만 씀) `NEWS_COLLECT_MINUTES`분마다 언론사 RSS를 돌며
+  새 기사 저장 → 최근 3일 기사 본문(한 번 400건 · 600초) → 임베딩 → 엔티티 태깅을 합니다. 요청은 이렇게 쌓인 저장소에서 찾습니다. 로그: `docker compose logs -f news-collector-group`.
+- **의미 검색**: `ollama` 서비스가 `embeddinggemma:300m-qat-q8_0`(메모리 약 650MB, CPU)을 처음 뜰 때 받아 볼륨 `ollama-models`에 두고 계속 메모리에 올려 둡니다.
+  이미 쌓인 기사는 한 번 `docker compose exec news-collector-group python -m app.library.workflows.news.collect --schema grp_news --embed-only`
+  (K는 `news-collector-k`, `kelec_news`)로 임베딩합니다. 모델에 닿지 못하면 키워드 검색으로 스스로 되돌아갑니다.
 - pgvector 확장은 `agents` DB에 미리 만들어 둡니다 (확장 생성은 superuser만 가능). Postgres 이미지는 `pgvector/pgvector:pg17`입니다.
 
 > **이미 돌고 있던 서버라면 한 번 직접 실행해야 합니다.**
@@ -96,6 +109,7 @@ role별 소유로 미리 만들고, 테이블은 backend가 처음 쓸 때 만�
 | `infra/keycloak/import/capstone-realm.json` | Realm, 역할, 그룹, 클라이언트, 데모 계정 | Auth |
 | `shared/user_context.py` | `UserContext` — 모든 Agent / 도구에 전달 | 공통 |
 | `shared/access.py` | RAG / 온톨로지용 권한 기반 데이터 필터 규칙 | 공통 (Auth + RAG) |
+| `gateway/lanes.py` | **Lane**: 대화(사용자 + Open WebUI chat id)마다 한 줄, 전체 동시 실행 수 한도, 기다림 한도. 실행은 별도 task가 끝까지 읽어 스트림이 끊겨도 실행이 끝날 때 lane을 풂 | Agent |
 | `agents/base.py` | `Agent.run(messages, ctx, task)` 인터페이스와 `AgentEvent` | Agent |
 | `agents/remote.py` | 실제 Agent: Agent backend 호출 + 이벤트 변환 + 위임 권한 검사, 회의 Tool 결과 · 경영자문의 보고서 참조 → 답변 끝 카드 블록 (보고서 참조는 `report` 카드 — K전자 것은 relay된 Tool 결과가 아니라 Group의 `a2a_end.artifacts`에서 한 번만; 같은 종류 목록은 뒤의 것, 할 일을 하나씩 바꾸거나 메일을 보낸 결과는 합침; 예약 전 점검(schedule draft)은 내용을 그대로 담은 `schedule_form` 카드 — 같은 답변에서 예약까지 했으면 빼고, 양식이 있으면 날짜 계산용 일정 목록은 뺌) | Agent |
 | `gateway/reports.py` | **투자심의 보고서** `POST /meetings/reports` `{system, id}` — 채팅의 보고서 카드가 부름. Open WebUI 로그인 토큰 → 경영자문 Agent 권한 확인 → 감사 로그 `[보고서] system id` → Group backend `POST /api/reports`(principal + 서명 토큰, K전자 보고서는 backend가 A2A로 가져옴) → PDF. nginx가 `/meetings/`만 gateway로 보내므로 그 아래 경로 | Agent |
@@ -189,8 +203,10 @@ git -C capstone_demo pull && git -C capstone_demo bundle create capstone_demo.bu
 scp -P <SSH_PORT> capstone_demo.bundle ubuntu@<SERVER_IP>:/tmp/
 # 서버에서
 cd ~/capstone-agent/agent-backend && git pull /tmp/capstone_demo.bundle integration   # 경영자문 재설계 · KG · 대화 기억이 들어간 브랜치
-cd .. && sudo docker compose up -d --build agents-k agents-group
+cd .. && sudo docker compose up -d --build agents-k agents-group news-collector-k news-collector-group ollama
 ```
+
+뉴스 수집기(news-collector-k, news-collector-group)는 Agent backend와 같은 코드를 따로 빌드하므로 backend를 바꿀 때 함께 다시 빌드합니다. 처음 배포할 때는 서버 `.env`에 `NEWS_EMBED_MODEL=none`이 남아 있지 않은지(`grep NEWS_EMBED .env`), 수집 중 메모리 여유(`free -m`)를 확인합니다.
 
 LLM 모델 변경: `.env`의 `OLLAMA_MODEL` (기본 `deepseek-v4.1-flash`) 수정 후 `docker compose up -d agents-k agents-group`.
 

@@ -5,11 +5,13 @@
 # - Agent backend는 옆 폴더 ../capstone_demo/backend를 빌드합니다 (서버에서는 ./agent-backend/backend)
 # - preview(nginx)가 서버의 nginx처럼 / → Open WebUI, /meetings/ → gateway를 같은 주소로 묶습니다
 # - speech-service · retention · admin-portal은 띄우지 않아도 됩니다 (녹음 STT만 안 됨)
+# - 뉴스 주기 수집 · 의미 검색까지 보려면 news-collector-k news-collector-group ollama도 함께 띄웁니다 (수집기도 같은 backend를 빌드)
 # - mailpit: Agent가 보낸 메일을 밖으로 내보내지 않고 받아 둡니다 → http://localhost:8025 (메일함)
+x-local-build: &local-build
+  context: ../capstone_demo/backend
+  dockerfile: ../../navitech/infra/agent-backend/Dockerfile
 x-local-backend: &local-backend
-  build:
-    context: ../capstone_demo/backend
-    dockerfile: ../../navitech/infra/agent-backend/Dockerfile
+  build: *local-build
   environment:
     SMTP_HOST: mailpit
     SMTP_PORT: "1025"
@@ -24,6 +26,10 @@ services:
     <<: *local-backend
   agents-group:
     <<: *local-backend
+  news-collector-k:
+    build: *local-build
+  news-collector-group:
+    build: *local-build
 
   preview:
     image: nginx:1.29-alpine
