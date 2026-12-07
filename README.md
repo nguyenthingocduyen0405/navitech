@@ -203,8 +203,10 @@ git -C capstone_demo pull && git -C capstone_demo bundle create capstone_demo.bu
 scp -P <SSH_PORT> capstone_demo.bundle ubuntu@<SERVER_IP>:/tmp/
 # 서버에서
 cd ~/capstone-agent/agent-backend && git pull /tmp/capstone_demo.bundle integration   # 경영자문 재설계 · KG · 대화 기억이 들어간 브랜치
-cd .. && sudo docker compose up -d --build agents-k agents-group
+cd .. && sudo docker compose up -d --build agents-k agents-group news-collector-k news-collector-group ollama
 ```
+
+뉴스 수집기(news-collector-k, news-collector-group)는 Agent backend와 같은 코드를 따로 빌드하므로 backend를 바꿀 때 함께 다시 빌드합니다. 처음 배포할 때는 서버 `.env`에 `NEWS_EMBED_MODEL=none`이 남아 있지 않은지(`grep NEWS_EMBED .env`), 수집 중 메모리 여유(`free -m`)를 확인합니다.
 
 LLM 모델 변경: `.env`의 `OLLAMA_MODEL` (기본 `deepseek-v4.1-flash`) 수정 후 `docker compose up -d agents-k agents-group`.
 

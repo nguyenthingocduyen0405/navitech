@@ -210,7 +210,9 @@ services:
     image: ollama/ollama:0.13.5
     restart: unless-stopped
     mem_limit: 1200m
-    entrypoint: ["/bin/sh", "-c", "ollama serve & pid=$$!; sleep 5; ollama pull embeddinggemma:300m-qat-q8_0; wait $$pid"]
+    # 서버가 뜰 때까지 기다렸다가 모델을 받고, 받지 못하면 30초마다 다시 시도한다 (그동안 검색은 키워드만).
+    # docker stop의 TERM은 ollama에 넘겨 바로 끝낸다
+    entrypoint: ["/bin/sh", "-c", "ollama serve & pid=$$!; trap 'kill $$pid; wait $$pid; exit 0' TERM INT; until ollama list >/dev/null 2>&1; do sleep 1; done; until ollama pull embeddinggemma:300m-qat-q8_0; do sleep 30; done; wait $$pid"]
     environment:
       OLLAMA_KEEP_ALIVE: "-1"
       OLLAMA_MAX_LOADED_MODELS: "1"
